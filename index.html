@@ -815,6 +815,7 @@ button,.level-select{touch-action:manipulation;}
 .level-select option.diff-hard{background:#fee2e2;color:#7f1d1d;}
 .level-select option:checked{font-weight:900;}
 
+.executing-block > .blocklyPath{stroke:#ffca28!important;stroke-width:5px!important;filter:drop-shadow(0 0 4px #f3ba22)}
 </style>
 </head>
 
@@ -1610,6 +1611,7 @@ function drawRouteLayer(L){
 
 function resetState(hide=true){
     executionId++;
+    setExecutingBlock(null);
     clearTimeout(failureTimer);
     const L = level();
     x = L.start[0];
@@ -1948,7 +1950,7 @@ function commandsFromBlockChain(block){
     const list = [];
     let current = block;
     while(current){
-        list.push(...commandFromBlock(current));
+        list.push(...commandFromBlock(current).map(action=>({...action,blockId:current.id})));
         current = current.getNextBlock();
     }
     return list;
@@ -2114,41 +2116,58 @@ function animateShopCheck(isClosed){
     showStatusFloat(isClosed ? "Radnja je zatvorena 🔒" : "Radnja je otvorena ✓");
 }
 
-async function executeList(list, depth, runId = executionId){
+function setExecutingBlock(id){
+    document.querySelectorAll('.executing-block').forEach(el=>el.classList.remove('executing-block'));
+    if(id) workspace.getBlockById(id)?.getSvgRoot()?.classList.add('executing-block');
+}
+
+async function executeList(list, depth, runId = executionId, parentBlockId = null){
+    if(runId !== executionId) return;
+    if(parentBlockId){
+        setExecutingBlock(parentBlockId);
+        await sleep(160);
+        if(runId !== executionId || failed || completing) return;
+    }
+    try{ await executeCommandList(list,depth,runId); }
+    finally{ if(depth === 0 && runId === executionId) setExecutingBlock(null); }
+}
+
+async function executeCommandList(list, depth, runId = executionId){
     if(runId !== executionId) return;
     if(depth > 20){ fail("Petlja je preduboka."); return; }
     for(const action of list){
         if(runId !== executionId || failed || completing) return;
+        setExecutingBlock(action.blockId);
         if(action.type === "repeat"){
             for(let i=0;i<action.times;i++){
-                await executeList(action.body, depth+1, runId);
+                await executeList(action.body,depth+1,runId,action.blockId);
                 if(runId !== executionId || failed || completing) return;
             }
         }else if(action.type === "whileGoal"){
             let guard = 0;
             while(!atGoalTile() && runId === executionId && !failed && !completing && guard < 60){
-                await executeList(action.body, depth+1, runId);
+                await executeList(action.body,depth+1,runId,action.blockId);
                 guard++;
             }
             if(guard >= 60) fail("Petlja se ponovila previše puta.");
         }else if(action.type === "whileTarget"){
             let guard = 0;
             while(!atSelectedTarget(action.target) && runId === executionId && !failed && !completing && guard < 60){
-                await executeList(action.body, depth+1, runId);
+                await executeList(action.body,depth+1,runId,action.blockId);
                 guard++;
             }
             if(guard >= 60) fail("Petlja se ponovila previše puta.");
         }else if(action.type === "whileX"){
             let guard = 0;
             while(whileCondition(currentCoordX(), action.op, action.tx) && runId === executionId && !failed && !completing && guard < 80){
-                await executeList(action.body, depth+1, runId);
+                await executeList(action.body,depth+1,runId,action.blockId);
                 guard++;
             }
             if(guard >= 80) fail("while x= se ponovio previše puta.");
         }else if(action.type === "whileY"){
             let guard = 0;
             while(whileCondition(currentCoordY(), action.op, action.ty) && runId === executionId && !failed && !completing && guard < 80){
-                await executeList(action.body, depth+1, runId);
+                await executeList(action.body,depth+1,runId,action.blockId);
                 guard++;
             }
             if(guard >= 80) fail("while y= se ponovio previše puta.");
@@ -2165,24 +2184,25 @@ async function executeList(list, depth, runId = executionId){
             await sleep(850);
             if(runId !== executionId) return;
             const conditionOk = action.state === "OPEN" ? !isClosed : isClosed;
-            if(conditionOk) await executeList(action.body, depth+1, runId);
-            else await executeList(action.elseBody, depth+1, runId);
+            if(conditionOk) await executeList(action.body,depth+1,runId,action.blockId);
+            else await executeList(action.elseBody,depth+1,runId,action.blockId);
         }else if(action.type === "ifPackages"){
             const hasEnoughPackages = carrying >= 12;
             const conditionOk = action.state === "ENOUGH" ? hasEnoughPackages : !hasEnoughPackages;
-            if(conditionOk) await executeList(action.body, depth+1, runId);
-            else await executeList(action.elseBody, depth+1, runId);
+            if(conditionOk) await executeList(action.body,depth+1,runId,action.blockId);
+            else await executeList(action.elseBody,depth+1,runId,action.blockId);
         }else if(action.type === "ifTractorTool"){
             if((action.tool === "PLOW" && currentTool === "plow") || (action.tool === "MOWER" && currentTool === "mower")){
                 const previousToolWork = tractorToolWorkEnabled;
                 tractorToolWorkEnabled = true;
-                await executeList(action.body, depth+1, runId);
+                await executeList(action.body,depth+1,runId,action.blockId);
                 if(runId === executionId) tractorToolWorkEnabled = previousToolWork;
             }
         }else{
             await executeAction(action);
         }
         if(runId !== executionId || failed || completing) return;
+        setExecutingBlock(action.blockId);
         await sleep(delayAfterAction(action));
     }
 }
